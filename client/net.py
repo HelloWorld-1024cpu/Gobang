@@ -48,10 +48,13 @@ class NetClient:
 
     def _recv_loop(self):
         """读一行报文：带 id 的响应交给等待线程，事件放入队列。"""
+        reader = self.reader
+        if reader is None:            # 接收线程只在 connect() 成功后启动
+            return
         reason = "服务器关闭了连接"
         try:
             while not self._closed:
-                line = self.reader.readline()
+                line = reader.readline()
                 if not line:
                     break
                 try:
