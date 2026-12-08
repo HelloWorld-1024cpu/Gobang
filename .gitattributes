@@ -1,0 +1,12 @@
+# Windows batch files are GBK + CRLF. Keep the bytes exactly as-is so that
+# GitHub ZIP downloads (which do not honour core.autocrlf) still work in cmd.exe.
+*.bat -text
+*.cmd -text
+
+# Binary assets (no line-ending conversion / text diff)
+*.ico binary
+*.ogg binary
+*.wav binary
+*.png binary
+*.docx binary
+*.pdf binary

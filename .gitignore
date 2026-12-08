@@ -9,6 +9,17 @@ env/
 # Runtime data / logs
 *.log
 tests/results/
+data/*.json
+logs/
+
+# PyInstaller / generated binaries
+build/
+dist/
+*.spec
+/五子棋对战.exe
+
+# Generated audio (run assets/audio/convert_to_wav.py to create)
+assets/audio/*.wav
 
 # OS / editor
 .DS_Store

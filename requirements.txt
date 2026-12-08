@@ -1,5 +1,11 @@
 # 程序运行仅依赖 Python 标准库（socket / threading / json / tkinter），
-# 因此没有第三方运行时依赖。
+# 因此没有第三方运行时依赖。打包好的 五子棋对战.exe 可直接运行，无需 Python。
 #
-# 可选：仅在重新生成说明书插图与 Word 文档时需要
+# 可选：重新打包 exe 需要
+#   pip install pyinstaller
+#
+# 可选：从 assets/audio/*.ogg 重新生成音效 WAV 时需要（正常游戏不需要）
+#   pip install pygame-ce
+#
+# 可选：重新生成图标 / 说明书插图与 Word 文档时需要
 #   pip install pillow python-docx

@@ -12,6 +12,7 @@ import time
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
+from client.audio import SoundPlayer
 from client.net import NetClient, NetworkError
 from common.protocol import BLACK, BOARD_SIZE, EMPTY, STONE_NAME, WHITE
 
@@ -85,7 +86,29 @@ class LoginView(tk.Frame):
         tk.Label(outer, text="五子棋 · 网络对战", font=FONT_TITLE,
                  fg=TEXT, bg=APP_BG).pack(pady=(2, 4))
         tk.Label(outer, text="计算机网络课程设计 · 题目 12 · C/S 架构",
-                 font=FONT_SUB, fg=MUTED, bg=APP_BG).pack(pady=(0, 22))
+                 font=FONT_SUB, fg=MUTED, bg=APP_BG).pack(pady=(0, 16))
+
+        info = getattr(app, "server_info", None)
+        if info and info.get("hosting"):
+            panel = tk.Frame(outer, bg="#12241b", padx=14, pady=8,
+                             highlightthickness=1, highlightbackground="#2f6b4f")
+            panel.pack(pady=(0, 14))
+            tk.Label(panel,
+                     text="本机服务器已启动：%s:%d"
+                          % (info.get("lan_ip", "127.0.0.1"),
+                             info.get("port", 9527)),
+                     font=FONT_BOLD, fg=SUCCESS, bg="#12241b").pack(anchor="w")
+            tk.Label(panel,
+                     text="局域网内其他电脑：在下方「服务器地址」填写上面的 IP 即可加入；"
+                          "本机请填 127.0.0.1。",
+                     font=FONT_SMALL, fg=MUTED, bg="#12241b",
+                     wraplength=390, justify="left").pack(anchor="w", pady=(2, 0))
+            if not info.get("firewall_ok", True):
+                tk.Label(panel,
+                         text="提示：防火墙规则未配置；若其他电脑无法连接，请以管理员"
+                              "身份运行本程序或手动放行。",
+                         font=FONT_SMALL, fg="#f0b429", bg="#12241b",
+                         wraplength=390, justify="left").pack(anchor="w", pady=(4, 0))
 
         card = tk.Frame(outer, bg=CARD_BG, padx=30, pady=26,
                         highlightthickness=1, highlightbackground=BORDER)
@@ -97,8 +120,10 @@ class LoginView(tk.Frame):
                  bg=CARD_BG).grid(row=0, column=0, sticky="w", pady=(0, 4))
         addr = tk.Frame(form, bg=CARD_BG)
         addr.grid(row=1, column=0, sticky="we", pady=(0, 12))
-        self.host_var = tk.StringVar(value=cfg.get("host", "127.0.0.1"))
-        self.port_var = tk.StringVar(value=str(cfg.get("port", 9527)))
+        self.host_var = tk.StringVar(
+            value=getattr(app, "host", None) or cfg.get("host", "127.0.0.1"))
+        self.port_var = tk.StringVar(
+            value=str(getattr(app, "port", None) or cfg.get("port", 9527)))
         host_entry = make_entry(addr, width=20)
         host_entry.pack(side="left")
         host_entry.config(textvariable=self.host_var)
@@ -130,13 +155,14 @@ class LoginView(tk.Frame):
         self.reg_btn.pack(side="left", expand=True, fill="x", padx=(5, 0))
 
         self.status_label = tk.Label(
-            card, text="请登录，或使用同一账号在本机多开客户端对战",
+            card, text="请登录；局域网联机时填写主机的局域网 IP",
             font=FONT_SMALL, fg=MUTED, bg=CARD_BG, wraplength=350, justify="left")
         self.status_label.pack(pady=(10, 0))
 
-        tk.Label(outer, text="提示：所有客户端通过回环地址 127.0.0.1 连接，\n"
-                             "先运行 run_server.py，再运行多个 run_client.py 即可模拟多人对战。",
-                 font=FONT_SMALL, fg=MUTED, bg=APP_BG, justify="center").pack(pady=(18, 0))
+        tk.Label(outer, text="局域网联机：主机运行本程序会自动开服，其他电脑运行同一程序，\n"
+                             "在登录页填写主机的局域网 IP 与端口即可加入。\n"
+                             "黑棋禁手：三三 / 四四 / 长连（黑棋判负）；白棋无禁手。",
+                 font=FONT_SMALL, fg=MUTED, bg=APP_BG, justify="center").pack(pady=(16, 0))
 
     def set_status(self, text, color=MUTED):
         self.status_label.config(text=text, fg=color)
@@ -322,6 +348,11 @@ class RoomView(tk.Frame):
         self.id_label.pack(side="left", padx=8)
         self.role_label = tk.Label(top, text="", font=FONT_SMALL, fg=ACCENT, bg=CARD_BG)
         self.role_label.pack(side="right", padx=18)
+        make_button(top, "规则", self.show_rules).pack(side="right", padx=(0, 8), pady=10)
+        self.sound_btn = make_button(top, self._sound_text(), self.toggle_sound)
+        self.sound_btn.pack(side="right", padx=(0, 8), pady=10)
+        if not self.app.sound.available:
+            self.sound_btn.config(text="音效不可用", state="disabled")
 
         body = tk.Frame(self, bg=APP_BG, padx=18, pady=14)
         body.pack(fill="both", expand=True)
@@ -426,6 +457,7 @@ class RoomView(tk.Frame):
                 and current.get("room_id") == snapshot.get("room_id")
                 and snapshot.get("revision", 0) < current.get("revision", 0)):
             return
+        self._play_state_sounds(current, snapshot)
         self.snapshot = snapshot
         game = snapshot.get("game")
         you = snapshot.get("you") or {}
@@ -514,7 +546,8 @@ class RoomView(tk.Frame):
                 main = "双方已准备，即将开局"
             else:
                 main = "等待双方点击「准备」后开始对局"
-            sub = "双方就绪后服务器自动开局，黑棋先行，每局轮换先手"
+            sub = ("双方就绪后自动开局，黑棋先行，每局轮换。\n"
+                   "黑棋禁手：三三 / 四四 / 长连；白棋无禁手")
         elif status == "playing":
             turn = game["turn"]
             turn_slot = next((p for p in players if p["stone"] == turn), None)
@@ -532,6 +565,8 @@ class RoomView(tk.Frame):
                 sub = "观战模式 · 棋盘实时同步"
             if not sub:
                 sub = "已落子 %d 手" % (game.get("moves", 0) if game else 0)
+            if game.get("forbidden"):
+                sub += " · 红叉为黑棋禁手点"
         else:
             winner = game["winner"] if game else 0
             if winner == 3:
@@ -542,8 +577,13 @@ class RoomView(tk.Frame):
                 main = "对局结束 · %s（%s）获胜" % (name, STONE_NAME[winner])
             else:
                 main = "对局已结束"
-            sub = "原因：%s · 点击「准备」可开始下一局（先手轮换）" % (
-                game.get("reason") or "—")
+            foul = (game or {}).get("foul")
+            if foul:
+                sub = "原因：%s · 黑棋触发%s，白棋获胜；点击「准备」开始下一局" % (
+                    game.get("reason") or "—", foul.get("label") or "禁手")
+            else:
+                sub = "原因：%s · 点击「准备」可开始下一局（先手轮换）" % (
+                    game.get("reason") or "—")
         color = SUCCESS if status == "finished" else (ACCENT if status == "playing" else TEXT)
         self.status_label.config(text=main, fg=color)
         self.turn_label.config(text=sub)
@@ -605,6 +645,30 @@ class RoomView(tk.Frame):
                 canvas.create_line(points[0][0], points[0][1],
                                    points[-1][0], points[-1][1],
                                    fill="#e53e3e", width=4)
+
+        # 黑棋禁手点（服务器计算）：红叉提示，方便玩家避开三三/四四/长连
+        for r, c in game.get("forbidden") or []:
+            x, y = MARGIN + c * STEP, MARGIN + r * STEP
+            canvas.create_line(x - 5, y - 5, x + 5, y + 5,
+                               fill="#b23b3b", width=2)
+            canvas.create_line(x - 5, y + 5, x + 5, y - 5,
+                               fill="#b23b3b", width=2)
+
+        # 触发禁手的棋子与棋形用金色标出
+        foul = game.get("foul")
+        if foul:
+            for line in foul.get("lines") or []:
+                if len(line) >= 2:
+                    points = [(MARGIN + c * STEP, MARGIN + r * STEP)
+                              for r, c in line]
+                    canvas.create_line(points[0][0], points[0][1],
+                                       points[-1][0], points[-1][1],
+                                       fill="#ffd166", width=3, dash=(5, 3))
+            for r, c in foul.get("points") or []:
+                x, y = MARGIN + c * STEP, MARGIN + r * STEP
+                canvas.create_oval(x - STONE_R - 3, y - STONE_R - 3,
+                                   x + STONE_R + 3, y + STONE_R + 3,
+                                   outline="#ffd166", width=3)
 
     def _draw_stone(self, r, c, stone):
         x, y = MARGIN + c * STEP, MARGIN + r * STEP
@@ -683,6 +747,13 @@ class RoomView(tk.Frame):
             self.turn_label.config(text="该位置已有棋子", fg=DANGER)
             self.after(1200, self._restore_turn_hint)
             return
+        if [r, c] in (self.snapshot["game"].get("forbidden") or []):
+            if not messagebox.askyesno(
+                    "禁手警告",
+                    "该交叉点是黑棋禁手点（三三 / 四四 / 长连）。\n"
+                    "在此落子会立即被判负，确定还要落子吗？",
+                    parent=self):
+                return
         self.move_pending = True
         self.turn_label.config(text="正在提交落子…", fg=MUTED)
         self.app.request("game.move", {"row": r, "col": c},
@@ -716,6 +787,44 @@ class RoomView(tk.Frame):
         self.app.request("game.resign", {},
                          on_ok=lambda data: self.app.apply_snapshot(data.get("snapshot")),
                          on_err=self._flash_error)
+
+    def show_rules(self):
+        messagebox.showinfo(
+            "连珠规则",
+            "黑棋：\n"
+            "  · 正好五连获胜；\n"
+            "  · 三三、四四、长连（六子及以上）为禁手，走出即判负；\n"
+            "  · 五连优先：落子同时成五与形成禁手时仍判黑胜。\n\n"
+            "白棋：\n"
+            "  · 无禁手，五连或长连都算获胜。\n\n"
+            "棋盘上的红叉是服务器算出的黑棋禁手点，仅供提示；"
+            "实际判定以服务器为准。",
+            parent=self)
+
+    def _sound_text(self):
+        if not self.app.sound.available:
+            return "音效不可用"
+        return "音效：开" if self.app.sound.enabled else "音效：关"
+
+    def update_sound_button(self):
+        if not self.app.sound.available:
+            self.sound_btn.config(text="音效不可用", state="disabled")
+            return
+        self.sound_btn.config(text=self._sound_text(), state="normal")
+
+    def toggle_sound(self):
+        self.app.toggle_sound()
+
+    def _play_state_sounds(self, previous, snapshot):
+        """只在“同一局手数增加”时播放落子音效，避免重连/重绘重复播放。"""
+        if previous is None:
+            return
+        old_game = previous.get("game") or {}
+        new_game = snapshot.get("game") or {}
+        if (old_game and new_game
+                and old_game.get("serial") == new_game.get("serial")
+                and new_game.get("moves", 0) > old_game.get("moves", 0)):
+            self.app.sound.play("piece")
 
     def leave_room(self):
         if (self.snapshot and self.snapshot["status"] == "playing"
@@ -769,6 +878,9 @@ class RoomView(tk.Frame):
         scores = data.get("scores") or {}
         lines = ["%s（%s）" % (data.get("winner_name") or "—",
                               data.get("reason") or "")]
+        foul = data.get("foul") or {}
+        if foul.get("label"):
+            lines.append("禁手类型：%s" % foul["label"])
         for name, info in scores.items():
             delta = info.get("delta", 0)
             lines.append("%s：%s 积分（%s%d）"
@@ -793,7 +905,8 @@ class GomokuApp(tk.Tk):
     CONFIG_PATH = os.path.join(os.path.expanduser("~"), ".gomoku_client.json")
     RECONNECT_SECONDS = 45
 
-    def __init__(self):
+    def __init__(self, options=None):
+        options = options or {}
         super().__init__()
         self.title("五子棋 · 网络对战")
         self.geometry("1180x780")
@@ -802,12 +915,22 @@ class GomokuApp(tk.Tk):
         self._init_style()
         self._center_window()
 
+        self.options = options
+        self.server = options.get("server")
+        self.server_info = options.get("server_info")
         self.config_data = self._load_config()
+        self.sound = SoundPlayer(enabled=self.config_data.get("sound", True))
         self.net = None
         self.token = None
         self.user = None
-        self.host = self.config_data.get("host", "127.0.0.1")
-        self.port = int(self.config_data.get("port", 9527))
+        host = options.get("host")
+        port = options.get("port")
+        self.host = host or self.config_data.get("host", "127.0.0.1")
+        self.port = int(port or self.config_data.get("port", 9527))
+        if self.server_info and self.server_info.get("hosting"):
+            self.title("五子棋 · 网络对战（主机 %s:%d）"
+                       % (self.server_info.get("lan_ip", "127.0.0.1"),
+                          self.server_info.get("port", self.port)))
         self.view = None
         self.room_view = None
         self.room_enter_requested = False
@@ -821,8 +944,17 @@ class GomokuApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self.on_close)
         self.after(50, self._pump)
         self.show_login()
-        if self.config_data.get("token"):
+        if self.config_data.get("token") and self._resume_target_matches():
             self.after(200, self.try_auto_resume)
+
+    def _resume_target_matches(self):
+        """只在“上次登录的服务器”与本次启动目标一致时自动恢复会话。"""
+        try:
+            saved_host = str(self.config_data.get("host", "127.0.0.1"))
+            saved_port = int(self.config_data.get("port", 9527))
+        except (TypeError, ValueError):
+            return False
+        return saved_host == self.host and saved_port == self.port
 
     def _init_style(self):
         style = ttk.Style(self)
@@ -865,6 +997,7 @@ class GomokuApp(tk.Tk):
             "username": (self.user or {}).get(
                 "username", self.config_data.get("username", "")),
             "token": self.token,
+            "sound": self.sound.enabled if self.sound is not None else True,
         }
         try:
             with open(self.CONFIG_PATH, "w", encoding="utf-8") as fh:
@@ -926,6 +1059,15 @@ class GomokuApp(tk.Tk):
             self.user["score"] = score
         if isinstance(self.view, LobbyView):
             self.view._update_user_label()
+
+    def toggle_sound(self):
+        """切换音效并持久化到客户端配置。"""
+        if not self.sound.available:
+            return
+        self.sound.set_enabled(not self.sound.enabled)
+        self._save_config()
+        if self.room_view is not None:
+            self.room_view.update_sound_button()
 
     # ================== 网络与异步请求 ==================
 
@@ -1031,8 +1173,7 @@ class GomokuApp(tk.Tk):
         def worker():
             net = NetClient()
             try:
-                net.connect(self.config_data.get("host", "127.0.0.1"),
-                            int(self.config_data.get("port", 9527)))
+                net.connect(self.host, self.port)
                 res = net.request("resume", {"token": token})
                 return net, res
             except Exception:
@@ -1084,6 +1225,12 @@ class GomokuApp(tk.Tk):
         self._closing = True
         if self.net is not None:
             self.net.close()
+        if self.server is not None:
+            try:
+                self.server.stop()
+            except Exception:
+                pass
+            self.server = None
         self.destroy()
 
     # ================== 大厅操作 ==================
@@ -1176,6 +1323,12 @@ class GomokuApp(tk.Tk):
             if (self.room_view is not None and self.room_view.snapshot
                     and self.room_view.snapshot["room_id"] == data.get("room_id")):
                 self.room_view.append_chat(data.get("message") or {})
+        elif name == "player_ready":
+            if data.get("ready", True):
+                self.sound.play("ready")
+            if self.room_view is not None:
+                self.room_view.append_system("%s 已准备"
+                                             % data.get("username", "玩家"))
         elif name == "game_start":
             if self.room_view is not None:
                 self.room_view.append_system("对局开始（第 %s 局）"

@@ -17,6 +17,7 @@ import threading
 import time
 import traceback
 
+from common.paths import application_dir, default_db_path
 from common.protocol import (
     BLACK, BOARD_SIZE, DEFAULT_HOST, DEFAULT_PORT, GRACE_SECONDS,
     ROOM_PLAYING, ProtocolError, decode_message, send_message, set_keepalive,
@@ -91,14 +92,36 @@ class GameServer:
 
     # ==================== 网络层 ====================
 
-    def start(self):
-        """开始监听并阻塞运行，直到 stop() 被调用。"""
+    def start(self, ready_event=None):
+        """开始监听并阻塞运行，直到 stop() 被调用。
+
+        ``ready_event`` 供嵌入式启动器使用：端口绑定成功后置位，
+        启动失败时由调用线程捕获异常后自行置位。
+        """
         self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        self.listener.bind((self.host, self.port))
-        self.listener.listen(128)
-        self.listener.settimeout(1.0)
+        try:
+            if os.name == "nt":
+                # Windows 的 SO_REUSEADDR 允许两个进程绑定同一端口，
+                # 会让“端口已占用则退回客户端”的判断失效；
+                # 用 SO_EXCLUSIVEADDRUSE 保证端口独占。
+                self.listener.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            else:
+                self.listener.setsockopt(
+                    socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            self.listener.bind((self.host, self.port))
+            self.listener.listen(128)
+            self.listener.settimeout(1.0)
+        except OSError:
+            try:
+                self.listener.close()
+            except OSError:
+                pass
+            self.listener = None
+            raise
         self.running = True
+        if ready_event is not None:
+            ready_event.set()
         print("[服务器] 已启动，监听 %s:%d" % (self.host, self.port))
         threading.Thread(target=self._maintenance, daemon=True).start()
         while self.running:
@@ -348,12 +371,18 @@ class GameServer:
                 raise ServerError("观战者不能准备")
             if room.status == ROOM_PLAYING:
                 raise ServerError("对局进行中")
+            was_ready = slot.ready
             slot.ready = ready
             started = self._can_start(room)
             if started:
                 self._start_game(room)
             snapshot = room.snapshot(session.username)
         self.push_room(room)
+        if ready and not was_ready:
+            # 所有成员（含观战者）都能听到“准备”音效
+            self._room_event(room, "player_ready",
+                             {"room_id": room.id,
+                              "username": session.username, "ready": True})
         if started:
             self._room_event(room, "game_start",
                              {"game_serial": room.game.serial, "room_id": room.id})
@@ -470,7 +499,8 @@ class GameServer:
         if black is None or white is None:
             return {"room_id": room.id, "game_serial": game.serial,
                     "winner_stone": game.winner, "winner_name": "",
-                    "reason": game.reason, "scores": {}, "move_count": len(game.moves)}
+                    "reason": game.reason, "scores": {}, "move_count": len(game.moves),
+                    "foul": game.foul}
         scores = self.db.settle_game(black.username, white.username, game.winner,
                                      room.name, len(game.moves), game.reason)
         users = {}
@@ -496,6 +526,7 @@ class GameServer:
             "scores": scores,
             "users": users,
             "move_count": len(game.moves),
+            "foul": game.foul,
         }
 
     def _delete_room(self, room, reason):
@@ -609,13 +640,18 @@ class GameServer:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="网络对战游戏系统（五子棋）服务器")
-    parser.add_argument("--host", default=DEFAULT_HOST, help="监听地址，默认 127.0.0.1")
+    parser.add_argument("--host", default=DEFAULT_HOST,
+                        help="监听地址，默认 127.0.0.1；局域网联机用 0.0.0.0")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help="监听端口，默认 9527")
-    parser.add_argument("--db", default="data/gomoku.json", help="JSON 数据文件路径")
+    parser.add_argument("--db", default=None,
+                        help="JSON 数据文件路径，默认 exe/项目目录下的 data/gomoku.json")
     args = parser.parse_args(argv)
 
-    base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    db_path = args.db if os.path.isabs(args.db) else os.path.join(base, args.db)
+    base = application_dir()
+    if args.db:
+        db_path = args.db if os.path.isabs(args.db) else os.path.join(base, args.db)
+    else:
+        db_path = default_db_path()
     server = GameServer(args.host, args.port, db_path)
     try:
         server.start()
