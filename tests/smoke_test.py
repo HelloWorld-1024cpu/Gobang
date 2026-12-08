@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """协议与核心流程冒烟测试（无需图形界面）。
 
-覆盖：注册登录、建房/加入/准备、落子与胜负判定、观战、积分结算、
+覆盖：注册登录、建房/加入/准备、准备音效事件、落子与胜负判定、观战、积分结算、
 先手轮换、断线重连（token 恢复快照）、排行榜与非法落子校验。
 运行方式：
     py tests/smoke_test.py
@@ -48,12 +48,16 @@ def main():
         agents.append(c)
         c.request("room.join", {"room_id": room_id, "as": "spectator"})
         b.request("room.join", {"room_id": room_id, "as": "player"})
+        mark = a.mark()
         a.request("room.ready", {"ready": True})
         b.request("room.ready", {"ready": True})
+        ready = a.wait_event("player_ready", since=mark)
+        assert ready.get("username") in ("甲选手", "乙选手"), ready
+        assert ready.get("ready") is True
         state = a.wait_state(lambda s: s["status"] == "playing")
         assert state["game"]["turn"] == 1
         black_name = next(p["username"] for p in state["players"] if p["stone"] == 1)
-        print("[2] 房间/观战/准备 OK, 黑方=%s" % black_name)
+        print("[2] 房间/观战/准备 OK, 黑方=%s, 准备音效事件 OK" % black_name)
 
         # 3. 五连获胜（甲执黑）
         mark = a.mark()
